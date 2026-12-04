@@ -5,13 +5,14 @@ cloud and wind are taken from a weighted mix of the three models. Everything els
 humidity, pressure, visibility, CAPE, rain/snow type) stays GFS. The output is still the "gfs"
 dataset with the same variables, so the API and the app need no change.
 
-- ECMWF IFS 0.25 degree open data (CC BY 4.0), from ECMWF's own bucket on AWS (ecmwf-forecasts).
+- ECMWF IFS 0.25 degree open data (CC BY 4.0), from ECMWF's own bucket on AWS (ecmwf-forecasts), or
+  ECMWF's copy on Google Cloud (ecmwf-open-data) when AWS answers "SlowDown".
   Credit: "Contains modified ECMWF open data (CC BY 4.0)" / "Copyright ECMWF".
 - DWD ICON Global, 13 km icosahedral grid, from opendata.dwd.de (reuse with source note under
   GeoNutzV). Credit: "Source: Deutscher Wetterdienst (DWD), ICON". Moved onto the GFS 0.25 grid here.
 
 Each model is matched by valid time, so model runs need not start at the same hour. A model that is
-missing (download failed, run too old, past its last step) simply drops out and the others' weights
+missing (download failed, run too old, past its last step, or out of its time budget) simply drops out and the others' weights
 are scaled up; with no extra model the result is plain GFS, as before.
 
     python -m wbwx.blend check --lat 8.52 --lon 76.94      # each model and the mix at one place, next 48 h
@@ -44,7 +45,44 @@ log = logging.getLogger("wbwx")
 WEIGHTS = {"gfs": 0.25, "ecmwf": 0.45, "icon": 0.30}
 MAX_RUN_AGE_H = 24  # an extra model run older than this (against the GFS cycle) is not used
 
-ECMWF_BASE = "https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com"
+# The same ECMWF open data files in two places. AWS first; when it answers "SlowDown" (it did for whole
+# days in Dec 2026) the rest of the run reads Google Cloud. Google Cloud can be an hour or so behind.
+ECMWF_BASES = ("https://ecmwf-forecasts.s3.eu-central-1.amazonaws.com", "https://storage.googleapis.com/ecmwf-open-data")
+_ecmwf_aws_slow = threading.Event()
+
+
+def ecmwf_get(path: str, headers: dict | None = None, deadline: float | None = None) -> "fetch.requests.Response":
+    """GET an ECMWF open data file (path from the date folder on), from AWS or else Google Cloud."""
+    if not _ecmwf_aws_slow.is_set():
+        try:
+            return fetch.get(ECMWF_BASES[0] + path, headers, tries=2, deadline=deadline)
+        except FileNotFoundError:
+            raise
+        except fetch.Throttled:
+            if not _ecmwf_aws_slow.is_set():
+                log.warning("ECMWF on AWS answers SlowDown: reading Google Cloud's copy from now on")
+            _ecmwf_aws_slow.set()
+        except (IOError, fetch.requests.RequestException) as e:
+            log.info("ECMWF on AWS failed (%s), trying Google Cloud's copy", e)
+    return fetch.get(ECMWF_BASES[1] + path, headers, tries=6, deadline=deadline)
+
+
+def ecmwf_exists(path: str) -> bool:
+    """Whether the file is there where it will be read from. AWS still answers HEAD while it throttles
+    GETs, so AWS is asked with a 1-byte GET."""
+    if not _ecmwf_aws_slow.is_set():
+        try:
+            fetch.get(ECMWF_BASES[0] + path, {"Range": "bytes=0-0"}, tries=1)
+            return True
+        except FileNotFoundError:
+            return False
+        except fetch.Throttled:
+            log.warning("ECMWF on AWS answers SlowDown: reading Google Cloud's copy from now on")
+            _ecmwf_aws_slow.set()
+        except (IOError, fetch.requests.RequestException):
+            pass
+    return fetch.exists(ECMWF_BASES[1] + path)
+
 DWD_BASE = "https://opendata.dwd.de/weather/nwp/icon/grib"
 
 # Fields of each model, under common names: precip = accumulated mm since the run started (kind acc);
@@ -61,11 +99,12 @@ class Model:
     params: dict[str, tuple[str, Callable[[np.ndarray], np.ndarray]]]  # our name -> (model param, convert)
     steps_for: Callable[[int], tuple[int, ...]]  # run hour -> forecast steps published
     workers: int = 6
+    budget_s: float = 600  # all of this model's downloads; past it the model is left out and GFS still goes out
 
     def run_is_complete(self, run: dt.datetime) -> bool:
         raise NotImplementedError
 
-    def load(self, run: dt.datetime, step: int, names: list[str]) -> dict[str, np.ndarray]:
+    def load(self, run: dt.datetime, step: int, names: list[str], deadline: float | None = None) -> dict[str, np.ndarray]:
         raise NotImplementedError
 
 
@@ -77,14 +116,14 @@ def ecmwf_steps(hour: int) -> tuple[int, ...]:
 class Ecmwf(Model):
     def _url(self, run: dt.datetime, step: int) -> str:
         d, h = run.strftime("%Y%m%d"), run.hour
-        return f"{ECMWF_BASE}/{d}/{h:02d}z/ifs/0p25/oper/{d}{h:02d}0000-{step}h-oper-fc"
+        return f"/{d}/{h:02d}z/ifs/0p25/oper/{d}{h:02d}0000-{step}h-oper-fc"
 
     def run_is_complete(self, run: dt.datetime) -> bool:
-        return fetch.exists(self._url(run, self.steps_for(run.hour)[-1]) + ".index")
+        return ecmwf_exists(self._url(run, self.steps_for(run.hour)[-1]) + ".index")
 
-    def load(self, run: dt.datetime, step: int, names: list[str]) -> dict[str, np.ndarray]:
+    def load(self, run: dt.datetime, step: int, names: list[str], deadline: float | None = None) -> dict[str, np.ndarray]:
         url = self._url(run, step)
-        index = [json.loads(line) for line in fetch.get(url + ".index", tries=8).text.splitlines() if line.strip()]
+        index = [json.loads(line) for line in ecmwf_get(url + ".index", deadline=deadline).text.splitlines() if line.strip()]
         out = {}
         for n in names:
             param, convert = self.params[n]
@@ -94,7 +133,7 @@ class Ecmwf(Model):
                     out[n] = np.zeros((NY, NX), np.float32)
                 continue
             rng = f"bytes={e['_offset']}-{e['_offset'] + e['_length'] - 1}"
-            v = decode_regular(fetch.get(url + ".grib2", headers={"Range": rng}, tries=8).content)
+            v = decode_regular(ecmwf_get(url + ".grib2", {"Range": rng}, deadline).content)
             out[n] = convert(v)
         return out
 
@@ -118,21 +157,21 @@ class Icon(Model):
         last = self.steps_for(run.hour)[-1]
         return all(fetch.exists(self._url(run, last, p)) for p, _ in self.params.values())
 
-    def grid(self, run: dt.datetime) -> "IconGrid":
+    def grid(self, run: dt.datetime, deadline: float | None = None) -> "IconGrid":
         with self._grid_lock:
             if self._grid is None:
-                lat = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLAT")).content))
-                lon = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLON")).content))
+                lat = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLAT"), deadline=deadline).content))
+                lon = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLON"), deadline=deadline).content))
                 self._grid = IconGrid(lat, lon)
             return self._grid
 
-    def load(self, run: dt.datetime, step: int, names: list[str]) -> dict[str, np.ndarray]:
-        g = self.grid(run)
+    def load(self, run: dt.datetime, step: int, names: list[str], deadline: float | None = None) -> dict[str, np.ndarray]:
+        g = self.grid(run, deadline)
         out = {}
         for n in names:
             param, convert = self.params[n]
             try:
-                raw = bz2.decompress(fetch.get(self._url(run, step, param)).content)
+                raw = bz2.decompress(fetch.get(self._url(run, step, param), deadline=deadline).content)
             except FileNotFoundError:
                 if step == 0 and n == "precip":
                     out[n] = np.zeros((NY, NX), np.float32)
@@ -159,6 +198,7 @@ ECMWF = Ecmwf(
     },
     steps_for=ecmwf_steps,
     workers=4,  # the bucket answers "SlowDown" to many parallel requests
+    budget_s=12 * 60,
 )
 
 ICON = Icon(
@@ -344,9 +384,12 @@ def load_model(model: Model, run: dt.datetime, cycle: dt.datetime, need_h: tuple
         m[:] = np.nan
         out.data[n] = m
     t0 = time.time()
+    deadline = time.monotonic() + model.budget_s
 
     def one(k: int) -> None:
-        for n, values in model.load(run, steps[k], names).items():
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"step {steps[k]}: out of time ({model.budget_s:.0f} s)")
+        for n, values in model.load(run, steps[k], names, deadline).items():
             out.data[n][k] = values
 
     with cf.ThreadPoolExecutor(model.workers) as pool:
@@ -357,7 +400,8 @@ def load_model(model: Model, run: dt.datetime, cycle: dt.datetime, need_h: tuple
                 f.result()
             except Exception as e:  # noqa: BLE001 - one bad step only removes that step
                 failed += 1
-                log.warning("%s %s: a step failed: %s", model.name, run, e)
+                if failed <= 5:
+                    log.warning("%s %s: a step failed: %s", model.name, run, e)
     for n in names:
         out.good[n] = [k for k in range(len(steps)) if np.isfinite(out.data[n][k]).any()]
     if failed > len(steps) // 4:
@@ -429,18 +473,18 @@ def ens_steps(hour: int) -> tuple[int, ...]:
 
 def _ens_url(run: dt.datetime, step: int) -> str:
     d, h = run.strftime("%Y%m%d"), run.hour
-    return f"{ECMWF_BASE}/{d}/{h:02d}z/ifs/0p25/enfo/{d}{h:02d}0000-{step}h-enfo-ef"
+    return f"/{d}/{h:02d}z/ifs/0p25/enfo/{d}{h:02d}0000-{step}h-enfo-ef"
 
 
-def _members(run: dt.datetime, step: int, workers: int) -> dict[str, np.ndarray]:
+def _members(run: dt.datetime, step: int, workers: int, deadline: float | None = None) -> dict[str, np.ndarray]:
     """Total rain since the run start (mm) of every ensemble member at one step, by member number."""
     url = _ens_url(run, step)
-    index = [json.loads(line) for line in fetch.get(url + ".index", tries=8).text.splitlines() if line.strip()]
+    index = [json.loads(line) for line in ecmwf_get(url + ".index", deadline=deadline).text.splitlines() if line.strip()]
     rows = [r for r in index if r.get("param") == "tp" and r.get("levtype") == "sfc"]
 
     def one(r: dict) -> tuple[str, np.ndarray]:
         rng = f"bytes={r['_offset']}-{r['_offset'] + r['_length'] - 1}"
-        return str(r.get("number", "0")), decode_regular(fetch.get(url + ".grib2", headers={"Range": rng}, tries=8).content) * 1000
+        return str(r.get("number", "0")), decode_regular(ecmwf_get(url + ".grib2", {"Range": rng}, deadline).content) * 1000
 
     with cf.ThreadPoolExecutor(workers) as pool:
         return dict(pool.map(one, rows))
@@ -479,10 +523,14 @@ def load_ens(cycle: dt.datetime, steps: tuple[int, ...], scratch: Path, wet_mm_p
         pop[:] = np.nan
         out.data["pop"] = pop
         t0 = time.time()
+        deadline = time.monotonic() + model.budget_s
         prev = None
         for k, s in enumerate(use):
+            if time.monotonic() > deadline:
+                log.warning("ecmwf_ens: out of time (%.0f s) at step %d", model.budget_s, s)
+                break
             try:
-                cur = _members(run, s, model.workers) if s > 0 else None
+                cur = _members(run, s, model.workers, deadline) if s > 0 else None
             except Exception as e:  # noqa: BLE001 - this interval and the next are left out
                 log.warning("ecmwf_ens step %d failed: %s", s, e)
                 prev = None
@@ -536,7 +584,7 @@ def mix_pop(det_fraction: np.ndarray, ens_share: np.ndarray | None) -> np.ndarra
 
 class EcmwfEns(Model):
     def run_is_complete(self, run: dt.datetime) -> bool:
-        return fetch.exists(_ens_url(run, self.steps_for(run.hour)[-1]) + ".index")
+        return ecmwf_exists(_ens_url(run, self.steps_for(run.hour)[-1]) + ".index")
 
 
 ECMWF_ENS = EcmwfEns(
@@ -547,6 +595,7 @@ ECMWF_ENS = EcmwfEns(
     params={},
     steps_for=ens_steps,
     workers=8,
+    budget_s=20 * 60,  # 51 members a step; took up to 20 min on a slow day
 )
 
 
