@@ -14,19 +14,35 @@ _session = requests.Session()
 _session.headers["User-Agent"] = "WeatherBridge-weather-job (+https://www.lorjova.com/weatherbridge/)"
 
 
-def get(url: str, headers: dict | None = None, tries: int = 4) -> requests.Response:
+class Throttled(IOError):
+    """The server kept answering 503 or 429 (S3 "SlowDown"): it wants fewer requests."""
+
+
+def get(url: str, headers: dict | None = None, tries: int = 4, deadline: float | None = None) -> requests.Response:
+    """GET with retries. deadline (time.monotonic()) stops the retries early so one slow server
+    cannot hold the whole job; waits between tries are capped at 30 s."""
+    status = None
     for attempt in range(tries):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError(f"GET {url}: out of time")
         try:
             r = _session.get(url, headers=headers, timeout=60)
             if r.status_code in (200, 206):
                 return r
             if r.status_code == 404:
                 raise FileNotFoundError(url)
+            status = r.status_code
         except requests.RequestException:
             if attempt == tries - 1:
                 raise
-        time.sleep(2 ** (attempt + 1))
-    raise IOError(f"GET {url} failed")
+        if attempt < tries - 1:
+            wait = min(2 ** (attempt + 1), 30)
+            if deadline is not None and time.monotonic() + wait > deadline:
+                raise TimeoutError(f"GET {url}: out of time (last answer {status})")
+            time.sleep(wait)
+    if status in (429, 503):
+        raise Throttled(f"GET {url} failed: {status}")
+    raise IOError(f"GET {url} failed: {status}")
 
 
 def exists(url: str) -> bool:
