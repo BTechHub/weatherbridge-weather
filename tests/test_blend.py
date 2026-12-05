@@ -92,6 +92,18 @@ class PerHour(unittest.TestCase):
         np.testing.assert_allclose(blend.per_interval(np.array([0.5]), 3, 3), [0.5])
 
 
+class Compare(unittest.TestCase):
+    def test_each_models_own_wind_before_the_mix(self):
+        lm = blend.Loaded(blend.ECMWF, dt.datetime(2026, 11, 11, 0, tzinfo=dt.timezone.utc), 0.0, [0.0, 3.0])
+        lm.data["u"] = np.stack([full(3), full(3)])
+        lm.data["v"] = np.stack([full(4), full(4)])
+        lm.good = {"u": [0, 1], "v": [0, 1]}
+        w = blend.model_winds({"u": full(6), "v": full(8)}, [lm], 3, 3.0)
+        self.assertAlmostEqual(float(w["gfs"][0, 0]), 10.0)
+        self.assertAlmostEqual(float(w["ecmwf"][0, 0]), 5.0)
+        self.assertIsNone(blend.model_winds({"u": full(6), "v": full(8)}, [lm], 9, 3.0)["ecmwf"])  # past its run
+
+
 class Steps(unittest.TestCase):
     def test_published_steps(self):
         self.assertEqual(blend.ecmwf_steps(6)[-1], 144)
@@ -99,6 +111,13 @@ class Steps(unittest.TestCase):
         self.assertEqual(blend.icon_steps(12)[-1], 180)
         self.assertEqual(blend.icon_steps(18)[-1], 120)
         self.assertEqual(blend.intervals((0, 1, 3)), [None, 1.0, 2.0])
+
+    def test_gfs_goes_to_14_days_and_the_mix_stops_at_8_5(self):
+        from wbwx.models import GFS, GFS_WAVE
+
+        self.assertEqual(GFS.steps[-1], 360)
+        self.assertEqual(GFS_WAVE.steps[-1], 360)
+        self.assertEqual(blend.MIX_MAX_H, 204)
 
 
 if __name__ == "__main__":
