@@ -37,7 +37,7 @@ over a place now, so the app does not show "raining" from the forecast alone. JM
 
 `wbwx/seamap.py` draws three map layers as packed web map tiles, uploaded like the satellite layer:
 `seatemp` (Copernicus Marine sea temperature with warm/cold edges drawn as white lines, zoom 0-5),
-`chlorophyll` (NOAA CoastWatch VIIRS weekly water colour, zoom 0-5) and `depth` (depth lines at 10 to 1000 m
+`chlorophyll` (Copernicus Marine gap-free daily water colour, NOAA CoastWatch VIIRS weekly as fallback, zoom 0-5) and `depth` (depth lines at 10 to 1000 m
 from NOAA ETOPO 2022, zoom 0-6, built once by hand; not for navigation).
 
 Waves: NOAA GFS-Wave. Also in this repo: ocean currents and sea temperature (Copernicus Marine),
@@ -49,5 +49,5 @@ Himawari) and radar (MRMS, OPERA).
 - NOAA/NCEP GFS and GFS-Wave: US government work, public domain.
 - ECMWF open data (IFS and ENS): CC BY 4.0. "Contains modified ECMWF open data, copyright ECMWF."
 - DWD ICON: Deutscher Wetterdienst open data under GeoNutzV. "Source: Deutscher Wetterdienst (DWD), modified."
-- Water colour: NOAA STAR and the CoastWatch program (VIIRS chlorophyll-a), NASA/NOAA open data policy.
+- Water colour: E.U. Copernicus Marine Service Information (global ocean colour, gap-free L4 chlorophyll). Fallback: NOAA STAR and the CoastWatch program (VIIRS chlorophyll-a), NASA/NOAA open data policy.
 - Depth lines: NOAA ETOPO 2022, public domain (includes GEBCO).

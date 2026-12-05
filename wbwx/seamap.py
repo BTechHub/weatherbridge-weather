@@ -4,9 +4,9 @@
                 at 12 UTC today, 1/12 degree. Colours run from cold blue to warm red; places where the
                 temperature changes fast (an "edge", where warm and cold water meet) are drawn as white lines.
                 Daily. "Generated using E.U. Copernicus Marine Service Information."
-  chlorophyll   NOAA CoastWatch VIIRS chlorophyll-a, the newest weekly composite from ERDDAP (fewer cloud gaps
-                than the daily one). Green water = more plankton. Daily check, a new frame when NOAA has one.
-                "NOAA STAR and the CoastWatch program." NASA/NOAA open data policy, free for any use.
+  chlorophyll   Copernicus Marine global ocean colour, gap-free daily chlorophyll-a at 4 km (OCEANCOLOUR_GLO_BGC_L4_NRT
+                _009_102, the newest day, usually 2 days old). Green water = more plankton. If Copernicus cannot be read,
+                the newest NOAA CoastWatch VIIRS weekly composite from ERDDAP (NASA/NOAA open data, often weeks old).
   depth         NOAA ETOPO 2022 60 arc-seconds (public domain; it includes GEBCO). Lines at 10, 20, 50, 100,
                 200, 500 and 1000 m below sea level. Static: built once. Not for navigation.
 
@@ -39,14 +39,16 @@ DEPTH_ZOOM = 6
 #: An edge: the temperature changes by at least this much per kilometre (smoothed over about 25 km).
 EDGE_C_PER_KM = 0.06
 DEPTH_LEVELS = (10, 20, 50, 100, 200, 500, 1000)
-CHL_DATASETS = ("nesdisVHNSQchlaWeekly", "nesdisVHNnoaa20chlaWeekly", "nesdisVHNchlaWeekly")
+CHL_CMEMS = "cmems_obs-oc_glo_bgc-plankton_nrt_l4-gapfree-multi-4km_P1D"
+CHL_DATASETS = ("nesdisVHNchlaWeekly", "nesdisVHNnoaa20chlaWeekly", "nesdisVHNSQchlaWeekly")
 ERDDAP = "https://coastwatch.pfeg.noaa.gov/erddap/griddap"
 #: The depth map never changes: a fixed frame time (ETOPO 2022's release year) makes a second upload a no-op.
 DEPTH_TIME = dt.datetime(2022, 1, 1, tzinfo=dt.timezone.utc)
 
 CREDITS = {
     "seatemp": "Generated using E.U. Copernicus Marine Service Information",
-    "chlorophyll": "NOAA STAR and the CoastWatch program (VIIRS)",
+    "chlorophyll": "Generated using E.U. Copernicus Marine Service Information",
+    "chlorophyll-noaa": "NOAA STAR and the CoastWatch program (VIIRS)",
     "depth": "NOAA ETOPO 2022 (includes GEBCO). Not for navigation.",
 }
 
@@ -265,7 +267,28 @@ def sea_temperature(day: dt.datetime) -> tuple[np.ndarray, np.ndarray, np.ndarra
     return np.asarray(da.values, dtype=np.float32), ds[lat_name].values, ds[lon_name].values, t
 
 
-def chlorophyll(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.datetime, str]:
+def chlorophyll_cmems() -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.datetime]:
+    """The newest day of Copernicus Marine's gap-free 4 km chlorophyll."""
+    import copernicusmarine
+
+    user, password = os.environ.get("WB_CMEMS_USERNAME"), os.environ.get("WB_CMEMS_PASSWORD")
+    if not user or not password:
+        raise RuntimeError("WB_CMEMS_USERNAME and WB_CMEMS_PASSWORD are not set")
+    now = dt.datetime.now(dt.timezone.utc)
+    ds = copernicusmarine.open_dataset(
+        dataset_id=CHL_CMEMS, variables=["CHL"], username=user, password=password,
+        start_datetime=(now - dt.timedelta(days=10)).strftime("%Y-%m-%dT00:00:00"), end_datetime=now.strftime("%Y-%m-%dT23:59:59"),
+    )
+    lat_name = "latitude" if "latitude" in ds.coords else "lat"
+    lon_name = "longitude" if "longitude" in ds.coords else "lon"
+    da = ds["CHL"].isel(time=-1).transpose(lat_name, lon_name)
+    t = dt.datetime.fromtimestamp(int(da["time"].values.astype("datetime64[s]").astype(np.int64)), dt.timezone.utc)
+    v = np.asarray(da.values, dtype=np.float32)
+    v[(v <= 0) | (v > 200)] = np.nan
+    return v, ds[lat_name].values, ds[lon_name].values, t
+
+
+def chlorophyll_erddap(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.datetime, str]:
     """The newest weekly VIIRS chlorophyll composite, every second cell (about 8 km), as netCDF 3 from ERDDAP."""
     from scipy.io import netcdf_file
 
@@ -277,7 +300,7 @@ def chlorophyll(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.date
         try:
             log.info("downloading %s", url)
             req = urllib.request.Request(url, headers={"User-Agent": "WeatherBridge-weather-job (+https://www.lorjova.com/weatherbridge/)"})
-            with urllib.request.urlopen(req, timeout=600) as r, open(path, "wb") as f:
+            with urllib.request.urlopen(req, timeout=60) as r, open(path, "wb") as f:
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
             with netcdf_file(path, "r", mmap=False) as nc:
@@ -296,6 +319,17 @@ def chlorophyll(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.date
     raise RuntimeError(f"no chlorophyll dataset could be read: {last_err}")
 
 
+def chlorophyll(work: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, dt.datetime, str, str]:
+    """(values, lat, lon, time, source, credit): Copernicus first, NOAA ERDDAP if that fails."""
+    try:
+        v, lat, lon, t = chlorophyll_cmems()
+        return v, lat, lon, t, CHL_CMEMS, CREDITS["chlorophyll"]
+    except Exception as e:  # noqa: BLE001 - fall back to NOAA
+        log.warning("Copernicus chlorophyll: %s; trying NOAA ERDDAP", e)
+    v, lat, lon, t, ds_id = chlorophyll_erddap(work)
+    return v, lat, lon, t, ds_id, CREDITS["chlorophyll-noaa"]
+
+
 # --- Layers -------------------------------------------------------------------------------------------------
 
 
@@ -308,10 +342,11 @@ def build_seatemp(t: np.ndarray, lat: np.ndarray, lon: np.ndarray, when: dt.date
     return maptiles.pack("seatemp", when.strftime("%Y-%m-%dT%H:%MZ"), tiles, 0, max_zoom, CREDITS["seatemp"])
 
 
-def build_chlorophyll(c: np.ndarray, lat: np.ndarray, lon: np.ndarray, when: dt.datetime, max_zoom: int = CHL_ZOOM) -> bytes:
+def build_chlorophyll(c: np.ndarray, lat: np.ndarray, lon: np.ndarray, when: dt.datetime, max_zoom: int = CHL_ZOOM,
+                      credit: str = CREDITS["chlorophyll"]) -> bytes:
     g = Grid(c, lat, lon)
     tiles = draw(g.at, chl_colour, max_zoom)
-    return maptiles.pack("chlorophyll", when.strftime("%Y-%m-%dT%H:%MZ"), tiles, 0, max_zoom, CREDITS["chlorophyll"])
+    return maptiles.pack("chlorophyll", when.strftime("%Y-%m-%dT%H:%MZ"), tiles, 0, max_zoom, credit)
 
 
 def build_depth(z: np.ndarray, lat: np.ndarray, lon: np.ndarray, max_zoom: int = DEPTH_ZOOM) -> bytes:
@@ -345,13 +380,13 @@ def main(argv: list[str] | None = None) -> int:
         t, lat, lon, when = sea_temperature(today)
         data = build_seatemp(t, lat, lon, when, **kw)
     elif a.layer == "chlorophyll":
-        c, lat, lon, when, ds_id = chlorophyll(a.out / "work")
+        c, lat, lon, when, ds_id, credit = chlorophyll(a.out / "work")
         when = when.replace(minute=0, second=0, microsecond=0)
         log.info("chlorophyll from %s, %s", ds_id, when)
         if a.publish and not a.force and publish.sky_frame_live("chlorophyll", when):
             log.info("chlorophyll %s is already live", when)
             return 0
-        data = build_chlorophyll(c, lat, lon, when, **kw)
+        data = build_chlorophyll(c, lat, lon, when, credit=credit, **kw)
     else:
         when = DEPTH_TIME
         if a.publish and not a.force and publish.sky_frame_live("depth", when):
