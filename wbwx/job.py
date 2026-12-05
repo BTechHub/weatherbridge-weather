@@ -26,6 +26,7 @@ from .tiles import MISSING, NX, NY, TILE, TILE_COLS, TILE_ROWS, all_missing, enc
 log = logging.getLogger("wbwx")
 FORMAT_VERSION = 1
 WET_MM_PER_H = 0.1
+MAX_MISSING_STEPS = 3
 POP_RADIUS = 3  # cells each side: a 7 x 7 neighbourhood, about 175 km
 
 
@@ -112,9 +113,21 @@ def build(ds: Dataset, cycle: dt.datetime, work: Path, steps: tuple[int, ...], w
     acc_ranges: list[tuple[int, int] | None] = [None] * T
     missing_fields: list[str] = []
 
+    missing_steps: list[int] = []
+
     def one_step(i: int) -> None:
         url = ds.url(day, hh, steps[i])
-        inv = fetch.inventory(url)
+        try:
+            inv = fetch.inventory(url)
+        except FileNotFoundError:
+            # NOAA sometimes leaves out one file of a run, or adds it late (f171 on 2026-12-05 00z).
+            time.sleep(60)
+            try:
+                inv = fetch.inventory(url)
+            except FileNotFoundError:
+                log.warning("%s: f%03d is not on the server, left empty", ds.name, steps[i])
+                missing_steps.append(steps[i])
+                return
         for v in src_vars:
             e = fetch.pick(inv, v.source, v.kind)
             if e is None:
@@ -135,6 +148,12 @@ def build(ds: Dataset, cycle: dt.datetime, work: Path, steps: tuple[int, ...], w
             if n % 20 == 0:
                 log.info("%s %s: %d/%d steps (%.0fs)", ds.name, cycle, n, T, time.time() - t0)
 
+    # A few missing 3-hourly files late in the run leave short gaps the API steps over; more, or a missing
+    # first file, mean the run is not really there yet.
+    if missing_steps and (steps[0] in missing_steps or len(missing_steps) > MAX_MISSING_STEPS):
+        raise FileNotFoundError(f"{ds.name} {cycle}: {len(missing_steps)} files missing: {sorted(missing_steps)[:10]}")
+    missing_fields.extend(f"f{s:03d}:all" for s in missing_steps)
+
     sources: list[dict] = []
     if acc_var:
         rates = precipitation_rates(acc, acc_ranges, steps)
@@ -143,14 +162,24 @@ def build(ds: Dataset, cycle: dt.datetime, work: Path, steps: tuple[int, ...], w
         wet: list[np.ndarray | None] = [None] * T
         weights = {"gfs": blend.WEIGHTS["gfs"], **{lm.model.name: blend.WEIGHTS[lm.model.name] for lm in loaded}}
         gaps = blend.intervals(steps)
+        compare = [m for m in ("gfs", "ecmwf", "icon") if f"wind_speed_{m}" in store]
         for i in range(T):
             per: dict = {"gfs": rates[i]}
+            gfs = {"precip": rates[i].copy(), **{b: physical(store[n][i], scale_of[n]) for b, n in BLEND_TO_GFS.items()}}
+            if compare:
+                # Each model's own wind and rain, before the mix, for the model compare.
+                winds = blend.model_winds(gfs, loaded, steps[i], gaps[i])
             if loaded:
-                gfs = {"precip": rates[i].copy(), **{b: physical(store[n][i], scale_of[n]) for b, n in BLEND_TO_GFS.items()}}
                 mixed, per = blend.mix_step(gfs, loaded, steps[i], gaps[i])
                 rates[i] = mixed["precip"]
                 for b, n in BLEND_TO_GFS.items():
                     store[n][i] = quantize(mixed[b], scale_of[n])
+            for m in compare:
+                w, r = winds.get(m), per.get(m)
+                if w is not None:
+                    store[f"wind_speed_{m}"][i] = quantize(w, scale_of[f"wind_speed_{m}"])
+                if r is not None:
+                    store[f"precip_{m}"][i] = quantize(r, scale_of[f"precip_{m}"])
             fractions = {m: wet_fraction(r) for m, r in per.items()}
             if any(f is not None for f in fractions.values()):
                 wet[i] = blend.weighted(fractions, weights)

@@ -425,8 +425,14 @@ def at_step(lm: Loaded, name: str, gfs_step: float, interval_h: float | None) ->
     return interp_inst(steps, get, t)
 
 
+#: The mix (and the ensemble rain chance) covers the first 8.5 days; GFS alone goes on to 14 days. This keeps
+#: the extra models' downloads, and so their time budgets, as they were before the forecast went to 14 days.
+MIX_MAX_H = 204
+
+
 def load_all(cycle: dt.datetime, steps: tuple[int, ...], scratch: Path, now: dt.datetime | None = None) -> list[Loaded]:
     now = now or dt.datetime.now(dt.timezone.utc)
+    steps = tuple(s for s in steps if s <= MIX_MAX_H) or steps[:1]
     out = []
     for model in MODELS:
         try:
@@ -442,6 +448,15 @@ def load_all(cycle: dt.datetime, steps: tuple[int, ...], scratch: Path, now: dt.
 
 def intervals(steps: tuple[int, ...]) -> list[float | None]:
     return [None if i == 0 else float(steps[i] - steps[i - 1]) for i in range(len(steps))]
+
+
+def model_winds(gfs: dict[str, np.ndarray], loaded: list[Loaded], step: int, interval_h: float | None) -> dict[str, np.ndarray | None]:
+    """Each model's own 10 m wind speed (m/s) at one GFS step, before the mix (None where it has none)."""
+    out: dict[str, np.ndarray | None] = {"gfs": np.hypot(gfs["u"], gfs["v"]) if "u" in gfs and "v" in gfs else None}
+    for lm in loaded:
+        u, v = at_step(lm, "u", step, interval_h), at_step(lm, "v", step, interval_h)
+        out[lm.model.name] = None if u is None or v is None else np.hypot(u, v)
+    return out
 
 
 def mix_step(gfs: dict[str, np.ndarray], loaded: list[Loaded], step: int, interval_h: float | None) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray | None]]:
@@ -505,6 +520,7 @@ def load_ens(cycle: dt.datetime, steps: tuple[int, ...], scratch: Path, wet_mm_p
     """The ensemble's wet share for each interval between its steps (data["pop"][k] is for steps k-1 to k).
     Members are not kept: two steps at a time are in memory."""
     now = now or dt.datetime.now(dt.timezone.utc)
+    steps = tuple(s for s in steps if s <= MIX_MAX_H) or steps[:1]
     model = ECMWF_ENS
     try:
         run = pick_run(model, cycle, now)
