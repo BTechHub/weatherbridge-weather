@@ -36,8 +36,9 @@ class Dataset:
     licence: str
     vars: tuple[Var, ...]
     url: Callable[[str, int, int], str]  # (yyyymmdd, cycle hour, step) -> file url
-    # Hourly to 5 days, then 3-hourly to 8.5 days: enough for 7 local days from a run up to 12 hours old.
-    steps: tuple[int, ...] = field(default=tuple(range(0, 121)) + tuple(range(123, 205, 3)))
+    # Hourly to 5 days, then 3-hourly to 14 days: enough for 14 local days (Pro) from a run up to 12 hours old
+    # (7 days for Free). Past 8.5 days the mix with ECMWF and ICON stops and GFS goes on alone.
+    steps: tuple[int, ...] = field(default=tuple(range(0, 121)) + tuple(range(123, 361, 3)))
     skip_empty_tiles: bool = False
     # Partition heights the wave model leaves empty when that partition does not exist: 0 where the
     # total wave height has a value (so "no wind sea" reads as 0 m, not as no data).
@@ -85,6 +86,10 @@ GFS = Dataset(
         # Apparent temperature and dew point are worked out by the API from temperature, humidity and wind.
         # Derived after download (see job.precipitation_probability).
         Var("precipitation_probability", "", 1),
+        # Each model's own wind speed (m/s) and rain (mm/h) before the mix, for the app's model compare (Pro).
+        # Missing where that model has no run for the hour (ECMWF and ICON stop at 8.5 days).
+        *(Var(f"wind_speed_{m}", "", 10) for m in ("gfs", "ecmwf", "icon")),
+        *(Var(f"precip_{m}", "", 10) for m in ("gfs", "ecmwf", "icon")),
     ),
 )
 
