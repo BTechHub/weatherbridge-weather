@@ -9,16 +9,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          B=https://opendata.dwd.de/weather/nwp/v1/m/
+          B=https://opendata.dwd.de/weather/nwp/v1/m/icon/p/
           ls() { curl -sS -m 30 "$1" | grep -o 'href="[^"]*"' | sed 's/href="//;s/"//' | grep -v '^\.\./'; }
-          echo "== m:"; ls $B | tr '\n' ' '; echo
-          for a in $(ls $B | grep -i icon | head -3); do
-            echo "== $a:"; ls $B$a | head -20 | tr '\n' ' '; echo
-            for b in $(ls $B$a | head -2); do
-              echo "== $a$b:"; ls $B$a$b | head -20 | tr '\n' ' '; echo
-              for c in $(ls $B$a$b | tail -1); do echo "== $a$b$c:"; ls $B$a$b$c | head -30 | tr '\n' ' '; echo
-                for d in $(ls $B$a$b$c | head -1); do echo "== $a$b$c$d:"; ls $B$a$b$c$d | head -15 | tr '\n' ' '; echo; done
-              done
-            done
+          for p in U_10M TOT_PREC CLCT CLAT CLON; do
+            echo "== $p:"; ls $B$p/ | tr '\n' ' '; echo
+            r=$(ls $B$p/r/ | tail -1); echo "== $p/r/$r:"; ls $B$p/r/$r | tr '\n' ' '; echo
+            s=$(ls $B$p/r/$r | head -1); echo "== $p/r/$r$s:"; ls $B$p/r/$r$s | head -8 | tr '\n' ' '; echo; ls $B$p/r/$r$s | tail -3 | tr '\n' ' '; echo
           done
-          echo "== content.log sample"; curl -sS -m 60 https://opendata.dwd.de/weather/nwp/content.log.bz2 | bunzip2 | grep -i "icon" | grep -i "u_10m\|U_10M\|10u" | head -5
+          f=$(curl -sS -m 30 https://opendata.dwd.de/weather/nwp/content.log.bz2 | bunzip2 2>/dev/null | grep '^./v1/m/icon/p/U_10M/' | head -3); echo "$f"
+          u=$(echo "$f" | head -1 | cut -d'|' -f1 | sed 's#^\./#https://opendata.dwd.de/weather/nwp/#; s#:#%3A#g; s#https%3A#https:#')
+          echo "GET $u"; curl -sS -m 60 -o /tmp/a.grib2 "$u"; file /tmp/a.grib2; ls -la /tmp/a.grib2; head -c 8 /tmp/a.grib2 | od -c | head -2
+          curl -sS -m 60 https://opendata.dwd.de/weather/nwp/content.log.bz2 | bunzip2 2>/dev/null | grep '^./v1/m/icon/p/CLAT/' | head -3
+          curl -sS -m 60 https://opendata.dwd.de/weather/nwp/content.log.bz2 | bunzip2 2>/dev/null | grep '^./v1/m/icon/p/U_10M/' | awk -F'|' '{print $1}' | sed 's#/s/.*##' | sort | uniq -c
