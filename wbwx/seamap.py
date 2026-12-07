@@ -75,9 +75,9 @@ CHL_STOPS = [
     (math.log10(30.0), (150, 80, 30, 225)),
 ]
 EDGE_RGBA = (255, 255, 255, 235)
-# Depth lines: lighter for shallow water, darker blue further out.
-DEPTH_RGBA = [(230, 245, 255, 230), (200, 230, 255, 225), (160, 210, 250, 220), (120, 185, 240, 215),
-              (90, 160, 225, 210), (70, 130, 210, 205), (60, 105, 190, 200)]
+# Depth lines: dark blue that stands out on the light blue sea of the street map, darker further out.
+DEPTH_RGBA = [(40, 110, 175, 235), (35, 95, 165, 235), (30, 82, 155, 235), (25, 70, 145, 235),
+              (20, 58, 135, 235), (15, 46, 120, 235), (10, 35, 105, 235)]
 
 
 def sst_colour(t: np.ndarray, edge: np.ndarray | None = None) -> np.ndarray:
