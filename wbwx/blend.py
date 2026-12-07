@@ -83,7 +83,14 @@ def ecmwf_exists(path: str) -> bool:
             pass
     return fetch.exists(ECMWF_BASES[1] + path)
 
-DWD_BASE = "https://opendata.dwd.de/weather/nwp/icon/grib"
+# DWD moved its open data on 2026-12-04 to /weather/nwp/v1/m/<model>/p/<PARAM>/r/<run ISO>/s/PT<HHH>H00M.grib2
+# (the old /weather/nwp/icon/grib/<HH>/... files are gone). The grid (CLAT/CLON) is step PT000H00M of each run.
+DWD_BASE = "https://opendata.dwd.de/weather/nwp/v1/m/icon/p"
+
+
+def unpack(raw: bytes) -> bytes:
+    """DWD's files: plain GRIB2 now, bz2 before the move (and maybe again)."""
+    return bz2.decompress(raw) if raw[:3] == b"BZh" else raw
 
 # Fields of each model, under common names: precip = accumulated mm since the run started (kind acc);
 # the rest are values at the step (kind inst). Unit conversion to GFS units is applied on download.
@@ -148,10 +155,8 @@ class Icon(Model):
     _grid_lock = threading.Lock()
 
     def _url(self, run: dt.datetime, step: int | None, param: str) -> str:
-        r, h = run.strftime("%Y%m%d%H"), run.hour
-        if step is None:
-            return f"{DWD_BASE}/{h:02d}/{param.lower()}/icon_global_icosahedral_time-invariant_{r}_{param}.grib2.bz2"
-        return f"{DWD_BASE}/{h:02d}/{param.lower()}/icon_global_icosahedral_single-level_{r}_{step:03d}_{param}.grib2.bz2"
+        r = run.strftime("%Y-%m-%dT%H%%3A%M")  # "2026-12-07T06:00", the colon written as %3A
+        return f"{DWD_BASE}/{param}/r/{r}/s/PT{(step or 0):03d}H00M.grib2"
 
     def run_is_complete(self, run: dt.datetime) -> bool:
         last = self.steps_for(run.hour)[-1]
@@ -160,8 +165,8 @@ class Icon(Model):
     def grid(self, run: dt.datetime, deadline: float | None = None) -> "IconGrid":
         with self._grid_lock:
             if self._grid is None:
-                lat = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLAT"), deadline=deadline).content))
-                lon = decode_any(bz2.decompress(fetch.get(self._url(run, None, "CLON"), deadline=deadline).content))
+                lat = decode_any(unpack(fetch.get(self._url(run, None, "CLAT"), deadline=deadline).content))
+                lon = decode_any(unpack(fetch.get(self._url(run, None, "CLON"), deadline=deadline).content))
                 self._grid = IconGrid(lat, lon)
             return self._grid
 
@@ -171,7 +176,7 @@ class Icon(Model):
         for n in names:
             param, convert = self.params[n]
             try:
-                raw = bz2.decompress(fetch.get(self._url(run, step, param), deadline=deadline).content)
+                raw = unpack(fetch.get(self._url(run, step, param), deadline=deadline).content)
             except FileNotFoundError:
                 if step == 0 and n == "precip":
                     out[n] = np.zeros((NY, NX), np.float32)

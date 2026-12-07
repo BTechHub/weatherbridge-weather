@@ -1,0 +1,28 @@
+name: icon-probe
+on:
+  pull_request:
+    paths: [".github/workflows/icon-probe.yml", "wbwx/blend.py"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - name: Load one ICON step from DWD's new layout
+        run: |
+          python - <<'PY'
+          import datetime as dt, numpy as np, logging
+          logging.basicConfig(level=logging.INFO)
+          from wbwx.blend import ICON, pick_run
+          now = dt.datetime.now(dt.timezone.utc)
+          cyc = now.replace(minute=0, second=0, microsecond=0); cyc -= dt.timedelta(hours=cyc.hour % 6 + 6)
+          run = pick_run(ICON, cyc, now); print("run", run)
+          assert run is not None, "no complete ICON run found"
+          f = ICON.load(run, 24, list(ICON.params))
+          for k, v in f.items(): print(k, v.shape, float(np.nanmin(v)), float(np.nanmax(v)), float(np.isfinite(v).mean()))
+          assert set(f) == set(ICON.params), f.keys()
+          PY

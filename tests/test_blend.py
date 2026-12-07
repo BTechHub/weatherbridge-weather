@@ -144,3 +144,16 @@ class Ensemble(unittest.TestCase):
         self.assertAlmostEqual(float(blend.ens_pop_at(lm, 4, 1.0)[0, 0]), one_h(0.7), places=5)
         self.assertAlmostEqual(float(blend.ens_pop_at(lm, 4, 3.0)[0, 0]), 0.7, places=5)  # 3-hourly GFS steps: as is
         self.assertIsNone(blend.ens_pop_at(lm, 7, 1.0))
+
+
+class IconUrlTest(unittest.TestCase):
+    def test_dwd_v1_layout_and_unpack(self):
+        import bz2
+        import datetime as dt
+        from wbwx.blend import ICON, unpack
+
+        run = dt.datetime(2026, 12, 7, 6, tzinfo=dt.timezone.utc)
+        self.assertEqual(ICON._url(run, 9, "U_10M"), "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/U_10M/r/2026-12-07T06%3A00/s/PT009H00M.grib2")
+        self.assertTrue(ICON._url(run, None, "CLAT").endswith("/CLAT/r/2026-12-07T06%3A00/s/PT000H00M.grib2"))
+        self.assertEqual(unpack(b"GRIB...."), b"GRIB....")
+        self.assertEqual(unpack(bz2.compress(b"GRIB....")), b"GRIB....")
