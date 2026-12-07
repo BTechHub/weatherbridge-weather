@@ -75,9 +75,9 @@ CHL_STOPS = [
     (math.log10(30.0), (150, 80, 30, 225)),
 ]
 EDGE_RGBA = (255, 255, 255, 235)
-# Depth lines: lighter for shallow water, darker blue further out.
-DEPTH_RGBA = [(230, 245, 255, 230), (200, 230, 255, 225), (160, 210, 250, 220), (120, 185, 240, 215),
-              (90, 160, 225, 210), (70, 130, 210, 205), (60, 105, 190, 200)]
+# Depth lines: dark blue that stands out on the light blue sea of the street map, darker further out.
+DEPTH_RGBA = [(40, 110, 175, 235), (35, 95, 165, 235), (30, 82, 155, 235), (25, 70, 145, 235),
+              (20, 58, 135, 235), (15, 46, 120, 235), (10, 35, 105, 235)]
 
 
 def sst_colour(t: np.ndarray, edge: np.ndarray | None = None) -> np.ndarray:
@@ -396,8 +396,7 @@ def main(argv: list[str] | None = None) -> int:
 
         src = Path(a.source) if a.source else a.out / "etopo.nc"
         if not src.exists():
-            log.info("downloading %s", ETOPO_URL)
-            urllib.request.urlretrieve(ETOPO_URL, src)
+            download_etopo(ETOPO_URL, src)
         z, lat, lon = read_etopo(src)
         data = build_depth(z, lat, lon, **kw)
     (a.out / f"{a.layer}.wbpk").write_bytes(data)
@@ -405,6 +404,30 @@ def main(argv: list[str] | None = None) -> int:
     if a.publish:
         publish.upload_sky(a.layer, when, data)
     return 0
+
+
+# NOAA's THREDDS server is often busy (503/504); the same file is also served as a plain file.
+ETOPO_MIRROR = ("https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/data/60s/"
+                "60s_surface_elev_netcdf/ETOPO_2022_v1_60s_N90W180_surface.nc")
+
+
+def download_etopo(url: str, dest: Path, tries: int = 3, wait_s: float = 60) -> None:
+    """Download ETOPO 2022, trying the THREDDS link then the plain file link, a few rounds with waits."""
+    last: Exception | None = None
+    for attempt in range(tries):
+        for u in (url, ETOPO_MIRROR):
+            try:
+                log.info("downloading %s", u)
+                tmp = dest.with_suffix(".part")
+                urllib.request.urlretrieve(u, tmp)
+                tmp.replace(dest)
+                return
+            except Exception as e:  # noqa: BLE001 - any network failure: try the next link
+                log.warning("download failed (%s): %s", u, e)
+                last = e
+        if attempt + 1 < tries:
+            time.sleep(wait_s * (attempt + 1))
+    raise RuntimeError(f"ETOPO 2022 download failed after {tries} rounds") from last
 
 
 if __name__ == "__main__":

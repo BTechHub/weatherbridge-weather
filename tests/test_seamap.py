@@ -1,6 +1,7 @@
 import datetime as dt
 import io
 import unittest
+from pathlib import Path
 
 import numpy as np
 from PIL import Image
@@ -92,3 +93,24 @@ class Layers(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DownloadEtopoTest(unittest.TestCase):
+    def test_falls_back_to_plain_file_link(self):
+        import tempfile
+        from unittest import mock
+        from wbwx import seamap
+
+        calls = []
+
+        def fake(u, dest):
+            calls.append(u)
+            if "thredds" in u:
+                raise OSError("503")
+            Path(dest).write_bytes(b"ok")
+
+        with tempfile.TemporaryDirectory() as d, mock.patch("urllib.request.urlretrieve", fake):
+            dest = Path(d) / "etopo.nc"
+            seamap.download_etopo("https://x/thredds/a.nc", dest, tries=1)
+            self.assertEqual(dest.read_bytes(), b"ok")
+        self.assertEqual(calls, ["https://x/thredds/a.nc", seamap.ETOPO_MIRROR])
