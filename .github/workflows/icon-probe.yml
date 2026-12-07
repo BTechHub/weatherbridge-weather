@@ -9,7 +9,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for p in weather/nwp/ weather/nwp/icon/ weather/nwp/icon/grib/ weather/nwp/icon/grib/00/ weather/nwp/v1/ weather/; do
-            echo "== $p $(curl -sS -m 30 -o /tmp/l.html -w '%{http_code}' https://opendata.dwd.de/$p)"; grep -o 'href="[^"]*"' /tmp/l.html | head -40 | tr '\n' ' '; echo
+          B=https://opendata.dwd.de/weather/nwp/v1/m/
+          ls() { curl -sS -m 30 "$1" | grep -o 'href="[^"]*"' | sed 's/href="//;s/"//' | grep -v '^\.\./'; }
+          echo "== m:"; ls $B | tr '\n' ' '; echo
+          for a in $(ls $B | grep -i icon | head -3); do
+            echo "== $a:"; ls $B$a | head -20 | tr '\n' ' '; echo
+            for b in $(ls $B$a | head -2); do
+              echo "== $a$b:"; ls $B$a$b | head -20 | tr '\n' ' '; echo
+              for c in $(ls $B$a$b | tail -1); do echo "== $a$b$c:"; ls $B$a$b$c | head -30 | tr '\n' ' '; echo
+                for d in $(ls $B$a$b$c | head -1); do echo "== $a$b$c$d:"; ls $B$a$b$c$d | head -15 | tr '\n' ' '; echo; done
+              done
+            done
           done
-          echo "== readme"; curl -sS -m 30 https://opendata.dwd.de/weather/nwp/ | head -c 1500
+          echo "== content.log sample"; curl -sS -m 60 https://opendata.dwd.de/weather/nwp/content.log.bz2 | bunzip2 | grep -i "icon" | grep -i "u_10m\|U_10M\|10u" | head -5
