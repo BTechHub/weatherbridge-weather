@@ -9,13 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          B=https://opendata.dwd.de/weather/nwp/icon/grib
-          for h in 00 06 12; do
-            echo "== $h listing"; curl -sS -m 30 -o /tmp/l.html -w "%{http_code}\n" "$B/$h/u_10m/" ; grep -o 'icon_global[^"<]*' /tmp/l.html | sort -u | tail -3
+          for p in weather/nwp/ weather/nwp/icon/ weather/nwp/icon/grib/ weather/nwp/icon/grib/00/ weather/nwp/v1/ weather/; do
+            echo "== $p $(curl -sS -m 30 -o /tmp/l.html -w '%{http_code}' https://opendata.dwd.de/$p)"; grep -o 'href="[^"]*"' /tmp/l.html | head -40 | tr '\n' ' '; echo
           done
-          D=$(date -u +%Y%m%d)
-          for u in "$B/00/u_10m/icon_global_icosahedral_single-level_${D}00_180_U_10M.grib2.bz2" "$B/00/tot_prec/icon_global_icosahedral_single-level_${D}00_180_TOT_PREC.grib2.bz2" "$B/00/clct/icon_global_icosahedral_single-level_${D}00_180_CLCT.grib2.bz2" "$B/00/v_10m/icon_global_icosahedral_single-level_${D}00_180_V_10M.grib2.bz2"; do
-            echo "HEAD $(curl -sS -m 30 -I -o /dev/null -w '%{http_code}' "$u") GET $(curl -sS -m 30 -r 0-10 -o /dev/null -w '%{http_code}' "$u") $u"
-          done
-          echo "== clct listing 00"; curl -sS -m 30 "$B/00/clct/" | grep -o 'icon_global[^"<]*' | sort -u | tail -3
-          echo "== dirs"; curl -sS -m 30 "$B/00/" | grep -o 'href="[^"]*"' | head -80 | tr '\n' ' '
+          echo "== readme"; curl -sS -m 30 https://opendata.dwd.de/weather/nwp/ | head -c 1500
